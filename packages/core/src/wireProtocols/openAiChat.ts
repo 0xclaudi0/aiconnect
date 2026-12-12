@@ -72,6 +72,7 @@ interface ChatBody {
   stop?: string | string[];
   n?: number;
   modalities?: string[];
+  parallel_tool_calls?: boolean;
   stream?: boolean;
   stream_options?: { include_usage?: boolean };
   web_search_options?: Record<string, unknown> | null;
@@ -256,6 +257,7 @@ function read(body: Record<string, unknown>): WireRequest {
         topP: chat.top_p,
         stop: typeof chat.stop === 'string' ? [chat.stop] : chat.stop,
         toolChoice,
+        parallelToolCalls: chat.parallel_tool_calls,
         responseFormat: readFormat(chat.response_format),
       },
     },

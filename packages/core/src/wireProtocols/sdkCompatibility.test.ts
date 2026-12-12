@@ -14,6 +14,7 @@ import OpenAI from 'openai';
 import type { ToolCall } from '../types.ts';
 import { WalletRequestError } from '../walletProvider.ts';
 import { ANSWERING, scriptedWallet, textReply, toolReply } from './scriptedWallet.testing.ts';
+import type { Reply } from './scriptedWallet.testing.ts';
 
 const WEATHER_SCHEMA = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };
 const weatherCall: ToolCall = { id: 'call_1', name: 'weather', arguments: { city: 'Paris' } };
@@ -406,6 +407,46 @@ test('Google Gen AI sends a PDF inline', async () => {
   });
   assert.equal(result.text, 'Read');
   assert.deepEqual(wallet.requests[0].messages[0], { role: 'user', content: [pdfPart('attachment')] });
+});
+
+test('a request for one tool call at a time gets one in each protocol, and asks the wallet for one', async () => {
+  const cart = (): Reply => toolReply(
+    { id: 'c1', name: 'create_cart', arguments: {} },
+    { id: 'c2', name: 'add_to_cart', arguments: { book: 'Piranesi' } },
+  );
+  const wallet = scriptedWallet(cart(), cart(), cart(), cart());
+  const names = ['create_cart', 'add_to_cart'];
+  const parameters = { type: 'object', properties: {} };
+  const openai = new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
+  const anthropic = new Anthropic({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
+  const question = 'Buy Piranesi';
+
+  const chat = await openai.chat.completions.create({
+    model: 'x', messages: [{ role: 'user', content: question }], parallel_tool_calls: false,
+    tools: names.map((name) => ({ type: 'function' as const, function: { name, parameters } })),
+  });
+  assert.deepEqual(chat.choices[0].message.tool_calls?.map((call) => call.id), ['c1']);
+  assert.equal(chat.choices[0].finish_reason, 'tool_calls');
+
+  const responses = await openai.responses.create({
+    model: 'x', input: question, parallel_tool_calls: false,
+    tools: names.map((name) => ({ type: 'function' as const, name, parameters, strict: false })),
+  });
+  assert.deepEqual(responses.output.flatMap((item) => (item.type === 'function_call' ? [item.call_id] : [])), ['c1']);
+
+  const message = await anthropic.messages.create({
+    model: 'x', max_tokens: 100, messages: [{ role: 'user', content: question }],
+    tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+    tools: names.map((name) => ({ name, input_schema: { type: 'object' as const, properties: {} } })),
+  });
+  assert.deepEqual(message.content.flatMap((block) => (block.type === 'tool_use' ? [block.id] : [])), ['c1']);
+  assert.deepEqual(wallet.requests.map((request) => request.options?.parallelToolCalls), [false, false, false]);
+
+  const both = await openai.chat.completions.create({
+    model: 'x', messages: [{ role: 'user', content: question }],
+    tools: names.map((name) => ({ type: 'function' as const, function: { name, parameters } })),
+  });
+  assert.equal(both.choices[0].message.tool_calls?.length, 2);
 });
 
 test('allowed_tools offers the model only the functions it names', async () => {
