@@ -7,7 +7,6 @@ import {
   toBase64url,
 } from './frameCipher.ts';
 import type { ConnectionKeys } from './frameCipher.ts';
-import { withoutFragment } from './landing.ts';
 import type { PageAddress } from './landing.ts';
 import type { PermissionQuery } from './localAccess.ts';
 import { LOCAL_PORTS } from './localPorts.ts';
@@ -61,8 +60,8 @@ class PlayedSocket extends EventTarget {
 }
 
 // The app's side: its key pair, the session it read from the intent address, its sockets by port, and, as
-// LOCAL_CONNECTION.md says, the origin bindings it keeps by id and the landing it opened in the browser with its one
-// time code, for a hand over that named no binding it keeps.
+// LOCAL_CONNECTION.md says, the origin bindings it keeps by id and the landing it opened in the browser, the site's
+// home page with its one time code, for a hand over that named no binding it keeps.
 class PlayedApp {
   readonly sockets: PlayedSocket[] = [];
   readonly bindings = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -84,7 +83,7 @@ class PlayedApp {
     ));
     this.code = binding && this.bindings.has(binding) ? null : randomBytes(32);
     this.landing = this.code
-      ? `${withoutFragment(decodeURIComponent(url))}#tensorpass-bind=${session}.${toBase64url(this.code)}` : null;
+      ? `${new URL(decodeURIComponent(url)).origin}/#tensorpass-bind=${session}.${toBase64url(this.code)}` : null;
   }
 
   openSocket = (url: string): WebSocket => {
@@ -203,7 +202,7 @@ function memoryStorage(): Storage {
   };
 }
 
-// The page's address, which a landing puts back.
+// The page's address, whose landing fragment the page drops.
 function playedAddress(href: string): PageAddress {
   return {
     href,
@@ -535,10 +534,10 @@ test('a site with no binding hands over without one, and the app\'s landing in a
   const { app, env, siteStorage, connection } = await handedOver({ bound: false });
   const [, , session, , binding] = INTENT.exec(await connection.handOver(PAGE)) ?? [];
   assert.equal(binding, undefined);
-  assert.match(app.landing!, new RegExp(`^https://shop\\.example/books\\?q=sea&lang=fr#tensorpass-bind=${session}\\.`));
+  assert.match(app.landing!, new RegExp(`^https://shop\\.example/#tensorpass-bind=${session}\\.`));
 
   const landed = anotherTab(env, app.landing!);
-  assert.equal(landed.tab.address.href, PAGE);
+  assert.equal(landed.tab.address.href, 'https://shop.example/');
   assert.equal((await landed.connection.connect())?.host, 'local');
   const kept = JSON.parse(siteStorage.getItem(BINDING_KEY)!);
   assert.deepEqual([...app.bindings.keys()], [kept.id]);
@@ -566,7 +565,7 @@ test('the landing takes a session once: the code\'s fragment leaves the address,
   anotherTab(env, landing);
   assert.equal(siteStorage.getItem('tensorpass.localConnection.handed'), null);
   const again = anotherTab(env, landing);
-  assert.equal(again.tab.address.href, 'https://shop.example/books?q=sea&lang=fr');
+  assert.equal(again.tab.address.href, 'https://shop.example/');
   assert.equal(await again.connection.connect(), null);
 });
 

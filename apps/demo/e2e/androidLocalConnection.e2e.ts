@@ -1,6 +1,6 @@
 // Chrome on Android without the wallet, end to end: Use TensorPass hands the tab's session to the TensorPass
 // app through an intent address, the app (played in Node, playedTensorPassApp.ts) listens on the loopback and
-// opens its landing, the page's address with a one time code, in another page of the browser as its Custom Tab;
+// opens its landing, the site's home page with a one time code, in another page of the browser as its Custom Tab;
 // that page proves the code and gives the app the site's origin binding. Once the tab is visible again the page
 // connects, checks the app's hello, proves the binding and asks its question over sealed frames; the answer
 // streams into the module, a reload connects again on the same session, and the hand over of another tab of the
@@ -128,7 +128,7 @@ test('Use TensorPass hands over to the app, and the answer streams over the loca
     release = resolve;
   })));
   expect(handOver.binding).toBeNull();
-  expect(app.landing).toMatch(new RegExp(`^${ORIGIN}/\\?module=inline#tensorpass-bind=${handOver.session}\\.`));
+  expect(app.landing).toMatch(new RegExp(`^${ORIGIN}/#tensorpass-bind=${handOver.session}\\.`));
   const squatter = new PlayedSquatter();
   await squatter.listen(FIRST_PORT);
   await app.listen(FIRST_PORT + 1);
@@ -136,7 +136,7 @@ test('Use TensorPass hands over to the app, and the answer streams over the loca
     const landed = await page.context().newPage();
     await landed.goto(app.landing ?? '');
     await expect.poll(() => app.bindings.size).toBe(1);
-    await expect(landed).toHaveURL(PAGE);
+    await expect(landed).toHaveURL(`${ORIGIN}/`);
     app.endSocket();
     await landed.close();
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

@@ -1,8 +1,10 @@
-// The landing of a hand over: the page's address the TensorPass app opens in the browser, with the session's id and
-// a one time code in its fragment, `#tensorpass-bind=<session id>.<code>`, when the page has no origin binding the
-// app knows (localSession.ts). The browser gives that fragment only to a page loaded at the page's origin, and
-// leaves it out of its request to the site's server. The page takes the code at once and puts back the address it
-// handed over, so the code stays in neither the address bar nor the tab's history.
+// The landing of a hand over: the site's home page, which the TensorPass app opens in the browser with the session's
+// id and a one time code in its fragment, `#tensorpass-bind=<session id>.<code>`, when the page has no origin binding
+// the app knows (localSession.ts). The browser gives that fragment only to a page loaded at the site's origin, and
+// leaves it out of its request to the site's server. The app lands on the home page alone, since a server's
+// redirect carries the fragment to its target, and the path and query of the handed over address, which any app
+// can write, could name a redirect off the site. The page takes the code at once and drops the fragment, so the
+// code stays in neither the address bar nor the tab's history.
 
 import { fromBase64url, SECRET_BYTES, SESSION_BYTES } from './frameCipher.ts';
 
@@ -35,7 +37,7 @@ export function landingOf(address: string): Landing | null {
   }
 }
 
-/** The address without its fragment, for a landing whose session this browser does not hold. */
+/** The address without its fragment. */
 export function withoutFragment(address: string): string {
   const url = new URL(address);
   url.hash = '';

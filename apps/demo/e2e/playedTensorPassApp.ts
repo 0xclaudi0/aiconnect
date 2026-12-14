@@ -3,8 +3,8 @@
 // phone's loopback, accepts the WebSocket handshake of the session only from the page's own origin and with a
 // challenge, greets the page with its public key and the proof of the challenge on its port, waits for the page's
 // ready frame and answers it once it proves the page's origin, opens the page's sealed frames and answers the
-// wallet's window protocol. A hand over that names no origin binding the app keeps gets a landing: the page's
-// address with the session and a one time code in its fragment, which the test opens in the browser as the app
+// wallet's window protocol. A hand over that names no origin binding the app keeps gets a landing: the site's home
+// page with the session and a one time code in its fragment, which the test opens in the browser as the app
 // does, and whose page proves the code and gives the binding the app then keeps. Its cryptography uses
 // node:crypto's own ECDH, HKDF, HMAC and AES-GCM, apart from the SDK's WebCrypto code it tests.
 // PlayedSquatter plays another app of the phone that holds a port before TensorPass and greets every page.
@@ -117,7 +117,7 @@ export class PlayedTensorPassApp {
   readonly received: unknown[] = [];
   // The origin bindings the app keeps, by id, which the next hand over's app is given.
   readonly bindings: Map<string, Buffer>;
-  // The page's address with the session and the code, which the app opens in the browser, for a hand over that
+  // The site's home page with the session and the code, which the app opens in the browser, for a hand over that
   // names no binding the app keeps.
   readonly landing: string | null;
   private code: Buffer | null;
@@ -139,9 +139,9 @@ export class PlayedTensorPassApp {
     this.play = play;
     this.bindings = bindings;
     this.code = handOver.binding && bindings.has(handOver.binding) ? null : randomBytes(32);
-    const page = new URL(handOver.url);
-    page.hash = `tensorpass-bind=${handOver.session}.${this.code?.toString('base64url')}`;
-    this.landing = this.code ? page.href : null;
+    const home = new URL('/', handOver.url);
+    home.hash = `tensorpass-bind=${handOver.session}.${this.code?.toString('base64url')}`;
+    this.landing = this.code ? home.href : null;
     this.ecdh.generateKeys();
     const secret = this.ecdh.computeSecret(Buffer.from(handOver.key, 'base64url'));
     const salt = Buffer.from(handOver.session, 'base64url');

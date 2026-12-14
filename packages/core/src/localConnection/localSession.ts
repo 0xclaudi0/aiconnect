@@ -5,10 +5,10 @@
 // from the tab's storage and connects again while the app keeps it.
 // Another app on the phone can send the app the same intent with a key of its own, so the app trusts the session
 // only once a page proves the site's origin. A page without a binding the app knows gets a one time code through
-// the browser: the app opens the page's address with `#tensorpass-bind=<session id>.<code>`, which only a page
-// loaded at that origin in the browser reads (landing.ts). That page may be another tab, or a Custom Tab over the
-// app, so the hand over also leaves the session in the site's `localStorage` for 5 minutes, where the landing
-// page takes it with the code.
+// the browser: the app opens the site's home page with `#tensorpass-bind=<session id>.<code>`, which only a page
+// loaded at that origin in the browser reads (landing.ts). That page is a Custom Tab over the app or another tab,
+// so the hand over also leaves the session in the site's `localStorage` for 5 minutes, where the landing page
+// takes it with the code.
 // Storage holds strings only, so the private key goes there as its JWK; the page itself uses it as a key it
 // cannot read back (see frameCipher.ts).
 
@@ -40,11 +40,6 @@ interface StoredSession {
   // When the app last showed it kept the session: its hand over, or the last time a socket was open.
   alive: number;
   code?: string;
-}
-
-// A session handed over and waiting for its landing, with the address of the page that handed it.
-interface HandedSession extends StoredSession {
-  page: string;
 }
 
 /**
@@ -81,10 +76,10 @@ function storedOf(text: string | null): StoredSession | null {
 }
 
 /** The sessions handed over less than a session's lifetime ago, by id, each one valid. */
-function handedOf(text: string | null, now: number): Record<string, HandedSession> {
+function handedOf(text: string | null, now: number): Record<string, StoredSession> {
   try {
-    const all = Object.values(JSON.parse(text ?? '{}') as Record<string, Partial<HandedSession>>);
-    const valid = all.filter((handed): handed is HandedSession => typeof handed?.page === 'string' && isStored(handed)
+    const all = Object.values(JSON.parse(text ?? '{}') as Record<string, Partial<StoredSession> | null>);
+    const valid = all.filter((handed): handed is StoredSession => isStored(handed)
       && now - handed.alive <= SESSION_LIFETIME_MS);
     return Object.fromEntries(valid.map((handed) => [handed.id, handed]));
   } catch {
@@ -126,8 +121,8 @@ export class SessionStore {
     }
   }
 
-  /** A new session for the hand over of `page`, in place of any session the tab held. */
-  async create(now: number, page: string): Promise<LocalSession> {
+  /** A new session for a hand over, in place of any session the tab held. */
+  async create(now: number): Promise<LocalSession> {
     const idBytes = randomBytes(SESSION_BYTES);
     const { keys, privateJwk } = await createPageKeys();
     const session: LocalSession = {
@@ -136,23 +131,19 @@ export class SessionStore {
     };
     const stored: StoredSession = { id: session.id, key: session.publicKey, jwk: privateJwk, alive: now };
     this.storage.setItem(STORAGE_KEY, JSON.stringify(stored));
-    this.writeHanded(now, (handed) => ({ ...handed, [session.id]: { ...stored, page } }));
+    this.writeHanded(now, (handed) => ({ ...handed, [session.id]: stored }));
     return session;
   }
 
-  /**
-   * Takes the session a landing names into this tab, with the landing's code, and returns the address of the page
-   * that handed it over; null when no session of the site's storage has that id.
-   */
-  adopt(landing: Landing, now: number): string | null {
+  /** Takes the session a landing names into this tab, with the landing's code, and says whether the site held it. */
+  adopt(landing: Landing, now: number): boolean {
     const handed = this.siteStorage ? handedOf(this.siteStorage.getItem(HANDED_KEY), now)[landing.session] : null;
     if (!handed) {
-      return null;
+      return false;
     }
     this.forgetHanded(handed.id, now);
-    const { page, ...stored } = handed;
-    this.storage.setItem(STORAGE_KEY, JSON.stringify({ ...stored, alive: now, code: toBase64url(landing.code) }));
-    return page;
+    this.storage.setItem(STORAGE_KEY, JSON.stringify({ ...handed, alive: now, code: toBase64url(landing.code) }));
+    return true;
   }
 
   /**
@@ -196,7 +187,7 @@ export class SessionStore {
   }
 
   // Rewrites the sessions handed over, those past their lifetime left out.
-  private writeHanded(now: number, change: (handed: Record<string, HandedSession>) => Record<string, HandedSession>):
+  private writeHanded(now: number, change: (handed: Record<string, StoredSession>) => Record<string, StoredSession>):
   void {
     if (!this.siteStorage) {
       return;

@@ -1,7 +1,7 @@
 // The tab's connection to the TensorPass app on an Android phone, for Chrome and the other Chromium browsers
 // whose pages the app's wallet cannot reach otherwise (LOCAL_CONNECTION.md of the app). Use TensorPass hands
 // the tab's new session to the app through an intent address; the app listens on the phone's loopback and
-// sends the visitor back, through a landing on the page's address the first time the site reaches the app from
+// sends the visitor back, through a landing on the site's home page the first time the site reaches the app from
 // this browser (landing.ts, originBinding.ts). When the tab becomes visible again, and when a page of a tab
 // holding a session loads, the page tries the app's ports and, once the app proves itself on one and takes the
 // page's proof of its origin (localChannel.ts), announces the wallet over that socket as a wallet announces
@@ -101,7 +101,7 @@ export class LocalConnection {
       return handOverAddress(pageUrl, held, binding);
     }
     this.channel?.close();
-    const session = await this.sessions.create(this.env.now(), pageUrl);
+    const session = await this.sessions.create(this.env.now());
     this.awaitingApp = session.id;
     return handOverAddress(pageUrl, session, binding);
   }
@@ -137,13 +137,14 @@ export class LocalConnection {
     void this.connect();
   }
 
-  // A landing brings the session it names to this tab with its code, and the page's address goes back to the one
-  // that handed the session over, or loses the landing's fragment when this browser holds no such session.
+  // A landing brings the session it names to this tab with its code, when this browser holds that session, and
+  // the page's address loses the landing's fragment.
   private land(): void {
     const { address } = this.env;
     const landing = landingOf(address.href);
     if (landing) {
-      address.replace(this.sessions.adopt(landing, this.env.now()) ?? withoutFragment(address.href));
+      this.sessions.adopt(landing, this.env.now());
+      address.replace(withoutFragment(address.href));
     }
   }
 
@@ -216,7 +217,7 @@ function storageOf(page: Window | undefined, kind: 'sessionStorage' | 'localStor
   }
 }
 
-// The page's address, which the landing puts back without adding an entry to the tab's history.
+// The page's address, whose landing fragment goes without adding an entry to the tab's history.
 function addressOf(page: Window): PageAddress {
   return {
     get href() {
