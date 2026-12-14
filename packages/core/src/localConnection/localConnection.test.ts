@@ -3,16 +3,22 @@ import { test } from 'node:test';
 import { WalletRequestError } from '../walletProvider.ts';
 import type { ChatEvent } from '../walletProvider.ts';
 import {
-  createPageKeys, deriveConnectionKeys, fromBase64url, openFrame, randomBytes, sealFrame, signHello, toBase64url,
+  createPageKeys, deriveConnectionKeys, fromBase64url, openFrame, originProof, randomBytes, sealFrame, signHello,
+  toBase64url,
 } from './frameCipher.ts';
 import type { ConnectionKeys } from './frameCipher.ts';
+import { withoutFragment } from './landing.ts';
+import type { PageAddress } from './landing.ts';
 import type { PermissionQuery } from './localAccess.ts';
 import { LOCAL_PORTS } from './localPorts.ts';
 import { LocalConnection, localConnection } from './localConnection.ts';
+import type { LocalEnvironment } from './localConnection.ts';
 import { SESSION_LIFETIME_MS } from './localSession.ts';
+import type { ReadyFrame } from './originBinding.ts';
 
 const PAGE = 'https://shop.example/books?q=sea&lang=fr#top';
-const INTENT = /^intent:\/\/tensorpass\.app\/open\?url=([^&]+)&session=([\w-]+)&key=([\w-]+)#Intent;scheme=https;package=app\.tensorpass\.aiwallet;end$/;
+const INTENT = /^intent:\/\/tensorpass\.app\/open\?url=([^&]+)&session=([\w-]+)&key=([\w-]+)(?:&binding=([\w-]+))?#Intent;scheme=https;package=app\.tensorpass\.aiwallet;end$/;
+const BINDING_KEY = 'tensorpass.localConnection.binding';
 
 // `greet` is the app. `protocol1` is an app of the first protocol, whose hello proves nothing. `squat` is another
 // app holding the port that greets with a key of its own, `relay` one that passes on the hello the app makes on
@@ -54,10 +60,16 @@ class PlayedSocket extends EventTarget {
   }
 }
 
-// The app's side: its key pair, the session it read from the intent address, and its sockets by port.
+// The app's side: its key pair, the session it read from the intent address, its sockets by port, and, as
+// LOCAL_CONNECTION.md says, the origin bindings it keeps by id and the landing it opened in the browser with its one
+// time code, for a hand over that named no binding it keeps.
 class PlayedApp {
   readonly sockets: PlayedSocket[] = [];
+  readonly bindings = new Map<string, Uint8Array<ArrayBuffer>>();
   plays: Partial<Record<number, PortPlay>> = { [LOCAL_PORTS[0]]: 'greet' };
+  landing: string | null = null;
+  private code: Uint8Array<ArrayBuffer> | null = null;
+  private session = new Uint8Array(0);
   private keys = createPageKeys();
   private connectionKeys: Promise<ConnectionKeys> | null = null;
   private sentSeq = 0;
@@ -65,10 +77,14 @@ class PlayedApp {
   private readonly socketWaiters: (() => void)[] = [];
 
   handedOver(address: string): void {
-    const [, , session, pageKey] = INTENT.exec(address) ?? [];
+    const [, url, session, pageKey, binding] = INTENT.exec(address) ?? [];
+    this.session = fromBase64url(session);
     this.connectionKeys = this.keys.then(({ keys }) => deriveConnectionKeys(
       keys.privateKey, fromBase64url(pageKey), fromBase64url(session),
     ));
+    this.code = binding && this.bindings.has(binding) ? null : randomBytes(32);
+    this.landing = this.code
+      ? `${withoutFragment(decodeURIComponent(url))}#tensorpass-bind=${session}.${toBase64url(this.code)}` : null;
   }
 
   openSocket = (url: string): WebSocket => {
@@ -115,9 +131,30 @@ class PlayedApp {
     if (play === 'greet') {
       this.sentSeq = 0;
       this.readSeq = 0;
-      assert.deepEqual(await this.read(), { ready: true });
-      await this.reply({ ready: true });
+      if (await this.originProven(await this.read() as ReadyFrame)) {
+        await this.reply({ ready: true });
+      } else {
+        socket.close();
+      }
     }
+  }
+
+  // Whether the page's ready frame proves the landing's code, whose binding the app then keeps, or a binding the
+  // app keeps, for this session and the app's key.
+  private async originProven(ready: ReadyFrame): Promise<boolean> {
+    const appPoint = (await this.keys).keys.publicKey;
+    if (ready.ready !== true || typeof ready.binding !== 'string' || typeof ready.proof !== 'string') {
+      return false;
+    }
+    const key = this.code ?? this.bindings.get(ready.binding);
+    if (!key || ready.proof !== await originProof(key, this.session, appPoint)) {
+      return false;
+    }
+    if (this.code && typeof ready.secret === 'string') {
+      this.bindings.set(ready.binding, fromBase64url(ready.secret));
+      this.code = null;
+    }
+    return true;
   }
 
   private async helloOf(url: string, play: PortPlay): Promise<object> {
@@ -166,17 +203,56 @@ function memoryStorage(): Storage {
   };
 }
 
-function setup(now = () => 1_000, permissions?: PermissionQuery) {
-  const app = new PlayedApp();
-  const storage = memoryStorage();
-  const connection = new LocalConnection({ storage, openSocket: app.openSocket, now, permissions });
-  return { app, storage, connection };
+// The page's address, which a landing puts back.
+function playedAddress(href: string): PageAddress {
+  return {
+    href,
+    replace(address) {
+      this.href = address;
+    },
+  };
 }
 
-async function handedOver(now?: () => number, permissions?: PermissionQuery) {
-  const context = setup(now, permissions);
+// A site whose page bound its origin with the app before, as most tests start from.
+function boundSite(app: PlayedApp): Storage {
+  const siteStorage = memoryStorage();
+  const [id, secret] = [randomBytes(16), randomBytes(32)];
+  app.bindings.set(toBase64url(id), secret);
+  siteStorage.setItem(BINDING_KEY, JSON.stringify({ id: toBase64url(id), secret: toBase64url(secret) }));
+  return siteStorage;
+}
+
+interface Setup {
+  now?: () => number;
+  permissions?: PermissionQuery;
+  bound?: boolean;
+}
+
+function setup({ now = () => 1_000, permissions, bound = true }: Setup = {}) {
+  const app = new PlayedApp();
+  const storage = memoryStorage();
+  const siteStorage = bound ? boundSite(app) : memoryStorage();
+  const env: LocalEnvironment = {
+    storage, siteStorage, address: playedAddress(PAGE), openSocket: app.openSocket, now, permissions,
+  };
+  return { app, storage, siteStorage, env, connection: new LocalConnection(env) };
+}
+
+async function handedOver(options: Setup = {}) {
+  const context = setup(options);
   context.app.handedOver(await context.connection.handOver(PAGE));
   return context;
+}
+
+// A page of the site in another tab of the same browser, at `address`, which watches the page as the client does.
+function anotherTab(env: LocalEnvironment, address: string) {
+  const tab = { ...env, storage: memoryStorage(), address: playedAddress(address) };
+  const connection = new LocalConnection(tab);
+  const page = Object.assign(new EventTarget(), {
+    document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+  });
+  connection.watch(page as unknown as Window);
+  return { connection, tab };
 }
 
 test('a second Use TensorPass before the app connects reuses the session, and a later tap starts another', async () => {
@@ -202,12 +278,13 @@ test('a session no app greeted is not handed again: the next Use TensorPass star
 });
 
 test('Use TensorPass makes the tab\'s session and the intent address of the app, with no fallback', async () => {
-  const { connection, storage } = setup();
+  const { connection, storage, siteStorage } = setup();
   const address = await connection.handOver(PAGE);
-  const [, url, session, key] = INTENT.exec(address) ?? [];
+  const [, url, session, key, binding] = INTENT.exec(address) ?? [];
   assert.equal(decodeURIComponent(url), PAGE);
   assert.equal(fromBase64url(session).length, 16);
   assert.equal(fromBase64url(key).length, 65);
+  assert.equal(binding, JSON.parse(siteStorage.getItem(BINDING_KEY)!).id);
   assert.doesNotMatch(address, /fallback/i);
   const stored = JSON.parse(storage.getItem('tensorpass.localConnection')!);
   assert.deepEqual([stored.id, stored.key, stored.jwk.crv], [session, key, 'P-256']);
@@ -261,7 +338,7 @@ test('a port that takes the connection and never answers costs 5 seconds once th
   async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { permissions } = playedPermission('granted');
-    const { app, connection } = await handedOver(undefined, permissions);
+    const { app, connection } = await handedOver({ permissions });
     app.plays = { [LOCAL_PORTS[0]]: 'stall', [LOCAL_PORTS[1]]: 'greet' };
     const connecting = connection.connect();
     await app.socketCount(1);
@@ -275,7 +352,7 @@ test('while Chrome asks the visitor, the first socket waits, and the limit start
   async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { permissions, change } = playedPermission('prompt');
-    const { app, connection } = await handedOver(undefined, permissions);
+    const { app, connection } = await handedOver({ permissions });
     app.plays = { [LOCAL_PORTS[0]]: 'stall', [LOCAL_PORTS[1]]: 'greet' };
     const connecting = connection.connect();
     await app.socketCount(1);
@@ -373,10 +450,10 @@ test('a tampered frame closes the socket', async () => {
 });
 
 test('after a reload the page connects again with the session its tab kept', async () => {
-  const { app, connection, storage } = await handedOver();
+  const { app, connection, env } = await handedOver();
   await connection.connect();
   app.socket.close();
-  const reloaded = new LocalConnection({ storage, openSocket: app.openSocket, now: () => 2_000 });
+  const reloaded = new LocalConnection({ ...env, now: () => 2_000 });
   const wallet = (await reloaded.connect())!;
   const status = wallet.request('status');
   const { request } = await app.read() as { request: { id: string } };
@@ -387,7 +464,7 @@ test('after a reload the page connects again with the session its tab kept', asy
 
 test('a session no app answered for 5 minutes is forgotten, and a younger one is kept', async () => {
   let now = 1_000;
-  const { app, connection, storage } = await handedOver(() => now);
+  const { app, connection, storage } = await handedOver({ now: () => now });
   app.plays = {};
   now += SESSION_LIFETIME_MS;
   assert.equal(await connection.connect(), null);
@@ -452,3 +529,62 @@ test('a page whose browser blocks storage holds no connection', (t) => {
   t.after(() => delete (globalThis as Record<string, unknown>).window);
   assert.equal(localConnection(), null);
 });
+
+test('a site with no binding hands over without one, and the app\'s landing in another tab proves its code and '
+  + 'keeps a binding, with which the first tab connects', async () => {
+  const { app, env, siteStorage, connection } = await handedOver({ bound: false });
+  const [, , session, , binding] = INTENT.exec(await connection.handOver(PAGE)) ?? [];
+  assert.equal(binding, undefined);
+  assert.match(app.landing!, new RegExp(`^https://shop\\.example/books\\?q=sea&lang=fr#tensorpass-bind=${session}\\.`));
+
+  const landed = anotherTab(env, app.landing!);
+  assert.equal(landed.tab.address.href, PAGE);
+  assert.equal((await landed.connection.connect())?.host, 'local');
+  const kept = JSON.parse(siteStorage.getItem(BINDING_KEY)!);
+  assert.deepEqual([...app.bindings.keys()], [kept.id]);
+  assert.equal(toBase64url(app.bindings.get(kept.id)!), kept.secret);
+  assert.equal(JSON.parse(landed.tab.storage.getItem('tensorpass.localConnection')!).code, undefined);
+
+  // The app closes the landing's socket once it kept the binding, and the tab that handed over takes the session.
+  app.socket.close();
+  assert.equal((await connection.connect())?.host, 'local');
+  const next = await connection.handOver(PAGE);
+  assert.equal(INTENT.exec(next)?.[4], kept.id);
+});
+
+test('a session the app took through its binding leaves no copy for a landing in the site\'s storage', async () => {
+  const { connection, siteStorage } = await handedOver();
+  assert.notEqual(siteStorage.getItem('tensorpass.localConnection.handed'), null);
+  await connection.connect();
+  assert.equal(siteStorage.getItem('tensorpass.localConnection.handed'), null);
+});
+
+test('the landing takes a session once: the code\'s fragment leaves the address, and a second landing of the '
+  + 'same session finds none', async () => {
+  const { app, env, siteStorage } = await handedOver({ bound: false });
+  const landing = app.landing!;
+  anotherTab(env, landing);
+  assert.equal(siteStorage.getItem('tensorpass.localConnection.handed'), null);
+  const again = anotherTab(env, landing);
+  assert.equal(again.tab.address.href, 'https://shop.example/books?q=sea&lang=fr');
+  assert.equal(await again.connection.connect(), null);
+});
+
+test('a landing for a session this browser never handed over, as another app\'s hand over brings, connects nothing',
+  async () => {
+    const { app, env } = setup({ bound: false });
+    const forged = `https://shop.example/books#tensorpass-bind=${toBase64url(randomBytes(16))}.`
+      + toBase64url(randomBytes(32));
+    const landed = anotherTab(env, forged);
+    assert.equal(landed.tab.address.href, 'https://shop.example/books');
+    assert.equal(await landed.connection.connect(), null);
+    assert.equal(app.sockets.length, 0);
+  });
+
+test('a page with neither a binding the app keeps nor the landing\'s code proves nothing, and the app refuses it',
+  async () => {
+    const { app, connection } = await handedOver({ bound: false });
+    assert.equal(await connection.connect(), null);
+    assert.equal(app.sockets[0].closed, true);
+    assert.equal(app.bindings.size, 0);
+  });

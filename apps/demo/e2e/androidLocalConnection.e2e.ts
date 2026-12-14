@@ -1,10 +1,13 @@
 // Chrome on Android without the wallet, end to end: Use TensorPass hands the tab's session to the TensorPass
-// app through an intent address, the app (played in Node, playedTensorPassApp.ts) listens on the loopback,
-// and once the tab is visible again the page connects, checks the app's hello and asks its question over
-// sealed frames; the answer streams into the module, and a reload connects again on the same session. Another
-// app holding the first port, which greets every page, is passed over for the app on the next port. After
-// Block on Chrome's prompt to access apps on the device, played through the Permissions API, the step tells the
-// visitor how to allow the site and offers Use TensorPass again once they do.
+// app through an intent address, the app (played in Node, playedTensorPassApp.ts) listens on the loopback and
+// opens its landing, the page's address with a one time code, in another page of the browser as its Custom Tab;
+// that page proves the code and gives the app the site's origin binding. Once the tab is visible again the page
+// connects, checks the app's hello, proves the binding and asks its question over sealed frames; the answer
+// streams into the module, a reload connects again on the same session, and the hand over of another tab of the
+// site names the binding and gets no landing. Another app holding the first port, which greets every page, is
+// passed over for the app on the next port. After Block on Chrome's prompt to access apps on the device, played
+// through the Permissions API, the step tells the visitor how to allow the site and offers Use TensorPass again
+// once they do.
 // Chrome on Android is emulated in Chromium from Playwright's device list.
 
 import { devices, expect, test } from '@playwright/test';
@@ -124,10 +127,18 @@ test('Use TensorPass hands over to the app, and the answer streams over the loca
   const app = new PlayedTensorPassApp(handOver, playOf(new Promise((resolve) => {
     release = resolve;
   })));
+  expect(handOver.binding).toBeNull();
+  expect(app.landing).toMatch(new RegExp(`^${ORIGIN}/\\?module=inline#tensorpass-bind=${handOver.session}\\.`));
   const squatter = new PlayedSquatter();
   await squatter.listen(FIRST_PORT);
   await app.listen(FIRST_PORT + 1);
   try {
+    const landed = await page.context().newPage();
+    await landed.goto(app.landing ?? '');
+    await expect.poll(() => app.bindings.size).toBe(1);
+    await expect(landed).toHaveURL(PAGE);
+    app.endSocket();
+    await landed.close();
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await page.getByRole('textbox', { name: 'Ask a question' }).fill('A book about the sea');
     await page.getByRole('button', { name: 'Send' }).click();
@@ -137,17 +148,27 @@ test('Use TensorPass hands over to the app, and the answer streams over the loca
     // Chrome is not the app's own browser: the wallet says host 'local' and the module keeps its credit.
     await expect(page.locator('.aic-module-foot').getByRole('link', { name: 'AI features powered by TensorPass' }))
       .toBeVisible();
-    expect(app.origins).toEqual([ORIGIN]);
-    expect(squatter.reached).toHaveLength(1);
-    const squatted = new URL(squatter.reached[0], 'ws://127.0.0.1');
-    expect(squatted.searchParams.get('session')).toBe(handOver.session);
-    expect(Buffer.from(squatted.searchParams.get('challenge') ?? '', 'base64url')).toHaveLength(16);
+    // The landing and the tab each passed the squatter over for the app.
+    expect(app.origins).toEqual([ORIGIN, ORIGIN]);
+    expect(squatter.reached).toHaveLength(2);
+    for (const reached of squatter.reached) {
+      const squatted = new URL(reached, 'ws://127.0.0.1');
+      expect(squatted.searchParams.get('session')).toBe(handOver.session);
+      expect(Buffer.from(squatted.searchParams.get('challenge') ?? '', 'base64url')).toHaveLength(16);
+    }
     const methods = app.received.map((message) => (message as { request?: PlayedRequest }).request?.method);
     expect(methods).toEqual(expect.arrayContaining(['status', 'chat']));
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Ask a question' })).toBeVisible();
-    expect(app.origins).toEqual([ORIGIN, ORIGIN]);
+    expect(app.origins).toEqual([ORIGIN, ORIGIN, ORIGIN]);
+
+    const other = await page.context().newPage();
+    await other.goto(PAGE);
+    const again = handOverOf(await handOverAddress(other,
+      () => other.getByRole('button', { name: 'Use TensorPass' }).click()));
+    expect(again.binding).toBe([...app.bindings.keys()][0]);
+    expect(new PlayedTensorPassApp(again, playOf(Promise.resolve()), app.bindings).landing).toBeNull();
   } finally {
     await Promise.all([app.close(), squatter.close()]);
   }

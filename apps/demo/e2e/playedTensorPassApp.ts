@@ -2,8 +2,11 @@
 // played in Node for the demo's end to end tests: it reads the hand over's intent address, listens on the
 // phone's loopback, accepts the WebSocket handshake of the session only from the page's own origin and with a
 // challenge, greets the page with its public key and the proof of the challenge on its port, waits for the page's
-// ready frame and answers it, opens the page's sealed frames and answers the wallet's window protocol. Its
-// cryptography uses node:crypto's own ECDH, HKDF, HMAC and AES-GCM, apart from the SDK's WebCrypto code it tests.
+// ready frame and answers it once it proves the page's origin, opens the page's sealed frames and answers the
+// wallet's window protocol. A hand over that names no origin binding the app keeps gets a landing: the page's
+// address with the session and a one time code in its fragment, which the test opens in the browser as the app
+// does, and whose page proves the code and gives the binding the app then keeps. Its cryptography uses
+// node:crypto's own ECDH, HKDF, HMAC and AES-GCM, apart from the SDK's WebCrypto code it tests.
 // PlayedSquatter plays another app of the phone that holds a port before TensorPass and greets every page.
 
 import {
@@ -18,6 +21,7 @@ const INTENT = /^intent:\/\/tensorpass\.app\/open\?(.+)#Intent;scheme=https;pack
 const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const FRAME_INFO = 'tensorpass local connection v1';
 const HELLO_INFO = 'tensorpass local connection v2 hello';
+const ORIGIN_INFO = 'tensorpass local connection v2 origin';
 const CHALLENGE_BYTES = 16;
 const TEXT = 0x1;
 const CLOSE = 0x8;
@@ -26,6 +30,15 @@ export interface HandOver {
   url: string;
   session: string;
   key: string;
+  binding: string | null;
+}
+
+// The page's first sealed frame.
+interface ReadyFrame {
+  ready?: unknown;
+  binding?: unknown;
+  proof?: unknown;
+  secret?: unknown;
 }
 
 export interface PlayedRequest {
@@ -39,7 +52,10 @@ export type RequestPlay = (request: PlayedRequest) => AsyncIterable<object>;
 
 export function handOverOf(address: string): HandOver {
   const query = new URLSearchParams(INTENT.exec(address)?.[1] ?? '');
-  return { url: query.get('url') ?? '', session: query.get('session') ?? '', key: query.get('key') ?? '' };
+  return {
+    url: query.get('url') ?? '', session: query.get('session') ?? '', key: query.get('key') ?? '',
+    binding: query.get('binding'),
+  };
 }
 
 // The answer that opens a socket whose handshake is `request`.
@@ -99,6 +115,12 @@ export class PlayedTensorPassApp {
   readonly origins: string[] = [];
   // Every message the page sent, opened.
   readonly received: unknown[] = [];
+  // The origin bindings the app keeps, by id, which the next hand over's app is given.
+  readonly bindings: Map<string, Buffer>;
+  // The page's address with the session and the code, which the app opens in the browser, for a hand over that
+  // names no binding the app keeps.
+  readonly landing: string | null;
+  private code: Buffer | null;
   private readonly handOver: HandOver;
   private readonly play: RequestPlay;
   private readonly ecdh = createECDH('prime256v1');
@@ -112,9 +134,14 @@ export class PlayedTensorPassApp {
   // Whether the page's ready frame came on the open socket.
   private confirmed = false;
 
-  constructor(handOver: HandOver, play: RequestPlay) {
+  constructor(handOver: HandOver, play: RequestPlay, bindings = new Map<string, Buffer>()) {
     this.handOver = handOver;
     this.play = play;
+    this.bindings = bindings;
+    this.code = handOver.binding && bindings.has(handOver.binding) ? null : randomBytes(32);
+    const page = new URL(handOver.url);
+    page.hash = `tensorpass-bind=${handOver.session}.${this.code?.toString('base64url')}`;
+    this.landing = this.code ? page.href : null;
     this.ecdh.generateKeys();
     const secret = this.ecdh.computeSecret(Buffer.from(handOver.key, 'base64url'));
     const salt = Buffer.from(handOver.session, 'base64url');
@@ -131,6 +158,11 @@ export class PlayedTensorPassApp {
   close(): Promise<void> {
     this.socket?.destroy();
     return new Promise((resolve) => this.server.close(() => resolve()));
+  }
+
+  // Closes the open socket, as the app closes the landing's once it kept the binding and closed its Custom Tab.
+  endSocket(): void {
+    this.socket?.destroy();
   }
 
   private handshake(request: IncomingMessage, socket: Duplex): void {
@@ -198,11 +230,31 @@ export class PlayedTensorPassApp {
       void this.answer(message);
       return;
     }
-    if ((message as { ready?: unknown }).ready !== true) {
-      throw new Error('The page\'s first sealed frame is not its ready frame');
+    if (!this.originProven(message as ReadyFrame)) {
+      this.socket?.end();
+      return;
     }
     this.confirmed = true;
     this.send({ ready: true });
+  }
+
+  // Whether the ready frame proves the landing's code, whose binding the app then keeps, or a binding the app keeps,
+  // for the session and the app's key.
+  private originProven(ready: ReadyFrame): boolean {
+    if (ready.ready !== true || typeof ready.binding !== 'string' || typeof ready.proof !== 'string') {
+      return false;
+    }
+    const key = this.code ?? this.bindings.get(ready.binding);
+    const signed = Buffer.concat([Buffer.from(ORIGIN_INFO), Buffer.from(this.handOver.session, 'base64url'),
+      this.ecdh.getPublicKey()]);
+    if (!key || createHmac('sha256', key).update(signed).digest('base64url') !== ready.proof) {
+      return false;
+    }
+    if (this.code && typeof ready.secret === 'string') {
+      this.bindings.set(ready.binding, Buffer.from(ready.secret, 'base64url'));
+      this.code = null;
+    }
+    return true;
   }
 
   private async answer(message: unknown): Promise<void> {
