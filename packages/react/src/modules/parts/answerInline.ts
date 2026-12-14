@@ -4,8 +4,9 @@
 // would load by itself: its description stays as text. A bare web address becomes a link labelled with its host
 // and path, and a link inside bold or italic text stays a link. A link's words show their bold, italic and code,
 // and a link or an address inside them stays text. An address in angle brackets is a link without its brackets,
-// and a `<br>` breaks the line. A backslash before punctuation shows the punctuation alone. The blocks these runs
-// make up are read in answerMarkdown.ts.
+// and a `<br>` breaks the line. A backslash before punctuation shows the punctuation alone, and one that ends a
+// line is a line break once the next line joins its paragraph or list item (joinLine). The blocks these runs make
+// up are read in answerMarkdown.ts.
 
 import { leadsToSitePage } from '@tensorpass/aiconnect';
 
@@ -71,6 +72,7 @@ for (const mark of '\\*\x60![hHwW<') {
 const WEB_OR_MAIL = /^(https?:\/\/|mailto:)/i;
 const SCHEME = /^https?:\/\//i;
 const LABEL_LENGTH = 40;
+const LINE_BREAK_RUN: InlineRun = { kind: 'text', text: '\n' };
 
 // Whether `href` stays on the page's own site, read as the conversation's guards read it.
 export function onSite(href: string): boolean {
@@ -353,4 +355,33 @@ function readRuns(text: string, inLink: boolean): InlineRun[] {
 // The runs of one line of the answer.
 export function inlineRuns(text: string): InlineRun[] {
   return readRuns(text, false);
+}
+
+// Whether `line` ends in a backslash that no backslash before it escapes.
+function endsInBackslash(line: string): boolean {
+  let run = 0;
+  while (line[line.length - 1 - run] === '\\') {
+    run += 1;
+  }
+  return run % 2 === 1;
+}
+
+/**
+ * Adds `line` after a line break to the runs of the paragraph or the list item that `above`, the line right above
+ * it, ends. A backslash that ends `above`, which no backslash before it escapes, is a hard line break in CommonMark:
+ * the break is drawn where it stands, so the backslash leaves the runs, and the spaces that start `line` are not
+ * drawn either. No mark of a line ends on that backslash, so it is the last character of the runs' last text. A
+ * bare address that takes it as its last character keeps it, as before.
+ */
+export function joinLine(runs: InlineRun[], above: string, line: string): void {
+  const last = runs.at(-1);
+  if (!endsInBackslash(above) || last?.kind !== 'text' || !last.text.endsWith('\\')) {
+    runs.push(LINE_BREAK_RUN, ...inlineRuns(line));
+    return;
+  }
+  runs.pop();
+  if (last.text.length > 1) {
+    runs.push({ kind: 'text', text: last.text.slice(0, -1) });
+  }
+  runs.push(LINE_BREAK_RUN, ...inlineRuns(line.replace(/^[ \t]+/, '')));
 }
