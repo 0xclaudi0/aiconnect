@@ -10,7 +10,9 @@
 //
 // Chrome freezes a tab hidden for a minute, which fails the page's sockets, and gives the tab back visible
 // before it resumes it, so a socket opened as it becomes visible fails as well. The page drops its socket as
-// it freezes and tries the app's ports once resumed.
+// it freezes and tries the app's ports once resumed. A page that resumes or becomes visible again also gives each
+// waiting request its whole time limit again (requestLiveness.ts), since a hidden or frozen page receives the
+// app's messages late.
 // Whether the browser lets the site reach the loopback at all is the visitor's answer to Chrome's prompt
 // (localAccess.ts), which the connect step reads before it hands the page over.
 
@@ -63,6 +65,7 @@ export class LocalConnection {
     this.wallet = new LocalWallet({
       open: async () => (await this.open()) !== null,
       send: (message) => this.sendOnChannel(message),
+      close: () => this.channel?.end(),
     });
   }
 
@@ -118,6 +121,7 @@ export class LocalConnection {
     this.land();
     page.document.addEventListener('visibilitychange', () => {
       if (page.document.visibilityState === 'visible' && !this.frozen) {
+        this.wallet.awake();
         void this.connect();
       }
     });
@@ -127,6 +131,7 @@ export class LocalConnection {
     });
     page.document.addEventListener('resume', () => {
       this.frozen = false;
+      this.wallet.awake();
       void this.connect();
     });
     page.addEventListener('aiwallet:request', () => {
@@ -181,7 +186,7 @@ export class LocalConnection {
     this.channel = channel;
     this.awaitingApp = null;
     this.sessions.connected(this.env.now());
-    this.wallet.connected();
+    this.wallet.connected(channel.liveness);
     this.announce();
     return channel;
   }
