@@ -8,12 +8,16 @@
 //    address (landing.ts), and gives the app its binding, which the app keeps for the origin.
 //
 // So the app asks the browser for the code once for each site in each browser, and a binding lasts as long as the
-// site's storage does.
+// site's storage does. The page makes its binding at its first hand over, so the hand over always names one and the
+// ready frame always proves one: a binding the app does not keep yet gets the landing, whose code the page proves.
+// An app that checks the proof says so in its hello with `originProof: 1`, the version of this proof.
 
 import { fromBase64url, originProof, randomBytes, SECRET_BYTES, SESSION_BYTES, toBase64url } from './frameCipher.ts';
 import type { LocalSession } from './localSession.ts';
 
 const BINDING_KEY = 'tensorpass.localConnection.binding';
+// The version of the origin proof an app declares in its hello.
+export const ORIGIN_PROOF_VERSION = 1;
 
 export interface OriginBinding {
   id: string;
@@ -51,7 +55,7 @@ export class BindingStore {
     this.storage = storage;
   }
 
-  load(): OriginBinding | null {
+  private load(): OriginBinding | null {
     return bindingOf(this.storage?.getItem(BINDING_KEY) ?? null);
   }
 
@@ -68,17 +72,13 @@ export class BindingStore {
 
   /**
    * The ready frame of a socket whose app holds `appPoint`: with a landing's code, its proof and the binding the
-   * app is to keep; otherwise the proof of the site's binding, or no proof at all, which the app refuses.
+   * app is to keep, and otherwise the proof of the site's binding, which the app takes when it keeps that binding.
    */
   async readyFrame(session: LocalSession, appPoint: Uint8Array<ArrayBuffer>): Promise<ReadyFrame> {
+    const binding = this.loadOrCreate();
     if (session.code) {
-      const binding = this.loadOrCreate();
       const proof = await originProof(session.code, session.idBytes, appPoint);
       return { ready: true, binding: binding.id, proof, secret: toBase64url(binding.secret) };
-    }
-    const binding = this.load();
-    if (!binding) {
-      return { ready: true };
     }
     return { ready: true, binding: binding.id, proof: await originProof(binding.secret, session.idBytes, appPoint) };
   }

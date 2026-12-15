@@ -98,7 +98,7 @@ export class LocalConnection {
   }
 
   private async beginHandOver(pageUrl: string): Promise<string> {
-    const binding = this.bindings.load()?.id ?? null;
+    const binding = this.bindings.loadOrCreate().id;
     const held = this.channel ? null : await this.sessions.load();
     if (held && held.id === this.awaitingApp) {
       return handOverAddress(pageUrl, held, binding);

@@ -1,8 +1,8 @@
 // The tab's session with the TensorPass app on Android, and the intent address that hands it over. The page
 // makes a session id of 16 random bytes and an ECDH P-256 key pair, keeps them in `sessionStorage` for the tab
 // as the protocol asks, and opens the app with the page's address, the id, its public key and the id of the
-// site's origin binding when the page holds one (originBinding.ts). A page that reloads takes the session back
-// from the tab's storage and connects again while the app keeps it.
+// site's origin binding, which the page makes at its first hand over (originBinding.ts). A page that reloads takes
+// the session back from the tab's storage and connects again while the app keeps it.
 // Another app on the phone can send the app the same intent with a key of its own, so the app trusts the session
 // only once a page proves the site's origin. A page without a binding the app knows gets a one time code through
 // the browser: the app opens the site's home page with `#tensorpass-bind=<session id>.<code>`, which only a page
@@ -47,10 +47,9 @@ interface StoredSession {
  * Google Play when the app is missing.
  */
 export function handOverAddress(
-  pageUrl: string, session: Pick<LocalSession, 'id' | 'publicKey'>, binding: string | null,
+  pageUrl: string, session: Pick<LocalSession, 'id' | 'publicKey'>, binding: string,
 ): string {
-  const bound = binding ? `&binding=${binding}` : '';
-  const query = `url=${encodeURIComponent(pageUrl)}&session=${session.id}&key=${session.publicKey}${bound}`;
+  const query = `url=${encodeURIComponent(pageUrl)}&session=${session.id}&key=${session.publicKey}&binding=${binding}`;
   return `intent://tensorpass.app/open?${query}#Intent;scheme=https;package=${APP_PACKAGE};end`;
 }
 
