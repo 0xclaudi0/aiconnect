@@ -57,6 +57,14 @@
   gap: 6px;
 }
 
+/* A compact note starts its words and its button at the card's 16px edge, and the separator and the sign ins
+   under it start at the same edge and fill the card's width. */
+.aic-connect-card:has(> .aic-note[data-compact]) > .aic-web[data-placement='note'] {
+  max-width: none;
+  margin: 0;
+  padding: 0 16px;
+}
+
 .aic-web[data-placement='note'] .aic-web-button {
   min-height: 40px;
   font-size: 14px;
