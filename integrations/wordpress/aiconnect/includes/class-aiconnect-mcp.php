@@ -18,6 +18,9 @@ final class AIConnect_Mcp {
 	const PROTOCOL_VERSIONS = array( '2025-11-25', '2025-06-18', '2025-03-26' );
 
 	const MAX_RESULTS = 10;
+	// The longest query, in characters. WP_Query drops a search longer than 1,600 bytes and lists the newest posts
+	// as if they matched, and 400 characters of at most 4 bytes each stay within it.
+	const MAX_QUERY = 400;
 	// The length of one part of a post's text, in characters. A longer text comes in parts the model asks for in turn,
 	// within the tool calls the SDK allows for one answer.
 	const MAX_CONTENT   = 8000;
@@ -96,6 +99,7 @@ final class AIConnect_Mcp {
 					'properties' => array(
 						'query' => array(
 							'type'        => 'string',
+							'maxLength'   => self::MAX_QUERY,
 							'description' => 'The words to search for, such as a topic or a product name.',
 						),
 						'limit' => array(
@@ -119,6 +123,8 @@ final class AIConnect_Mcp {
 					'properties' => array(
 						'id'    => array(
 							'type'        => 'integer',
+							'minimum'     => 1,
+							'maximum'     => PHP_INT_MAX,
 							'description' => 'The id of the post or page.',
 						),
 						'start' => array(
@@ -150,6 +156,9 @@ final class AIConnect_Mcp {
 		$query = trim( (string) ( $arguments['query'] ?? '' ) );
 		if ( '' === $query ) {
 			return self::tool_error( 'Give the words to search for in query.' );
+		}
+		if ( mb_strlen( $query ) > self::MAX_QUERY ) {
+			return self::tool_error( sprintf( 'Give a query of %d characters at most.', self::MAX_QUERY ) );
 		}
 		$limit   = max( 1, min( self::MAX_RESULTS, (int) ( $arguments['limit'] ?? 5 ) ) );
 		$entries = self::read_posts(
